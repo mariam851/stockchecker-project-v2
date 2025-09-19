@@ -1,105 +1,59 @@
-"use strict";
-const StockModel = require("../models").Stock;
-const fetch = require("node-fetch");
+'use strict';
+const fetch = require('node-fetch');
 
-async function createStock(stock, like, ip) {
-  const newStock = new StockModel({
-    symbol: stock,
-    likes: like ? [ip] : [],
-  });
-  const savedNew = await newStock.save();
-  return savedNew;
-}
+// لتخزين likes لكل stock حسب IP (مبسط بدون DB)
+const stockLikes = {};
 
-async function findStock(stock) {
-  return await StockModel.findOne({ symbol: stock }).exec();
-}
+module.exports = function(app) {
+  app.route('/api/stock-prices')
+    .get(async function(req, res) {
+      let { stock, like } = req.query;
+      const ip = req.ip; // نستخدم IP لتحديد Like
 
-async function saveStock(stock, like, ip) {
-  let saved = {};
-  const foundStock = await findStock(stock);
-  if (!foundStock) {
-    const createsaved = await createStock(stock, like, ip);
-    saved = createsaved;
-    return saved;
-  } else {
-    if (like && foundStock.likes.indexOf(ip) === -1) {
-      foundStock.likes.push(ip);
-    }
-    saved = await foundStock.save();
-    return saved;
-  }
-}
+      if (!stock) return res.json({ error: 'Stock is required' });
 
-async function getStock(stock) {
-  const response = await fetch(
-    `https://stock-price-checker-proxy.freecodecamp.rocks/v1/stock/${stock}/quote`
-  );
-  const { symbol, latestPrice } = await response.json();
-  return { symbol, latestPrice };
-}
+      if (!Array.isArray(stock)) stock = [stock]; // لو سهم واحد نخليه مصفوفة
+      const responseData = [];
 
-module.exports = function (app) {
-  //https://stock-price-checker-proxy.freecodecamp.rocks/v1/stock/TSLA/quote
+      for (let s of stock) {
+        s = s.toUpperCase();
 
-  app.route("/api/stock-prices").get(async function (req, res) {
-    const { stock, like } = req.query;
-    if (Array.isArray(stock)) {
-      console.log("stocks", stock);
+        // تسجيل اللايك مع التحقق من IP
+        if (like) {
+          if (!stockLikes[s]) stockLikes[s] = {};
+          if (!stockLikes[s][ip]) {
+            stockLikes[s][ip] = true;
+          }
+        }
 
-      const { symbol, latestPrice } = await getStock(stock[0]);
-      const { symbol: symbol2, latestPrice: latestPrice2 } = await getStock(
-        stock[1]
-      );
+        // جلب السعر من الـ proxy
+        const url = `https://stock-price-checker-proxy.freecodecamp.rocks/v1/stock/${s}/quote`;
+        const data = await fetch(url).then(r => r.json());
 
-      const firststock = await saveStock(stock[0], like, req.ip);
-      const secondstock = await saveStock(stock[1], like, req.ip);
+        // عدد اللايكات
+        const likesCount = stockLikes[s] ? Object.keys(stockLikes[s]).length : 0;
 
-      let stockData = [];
-      if (!symbol) {
-        stockData.push({
-          rel_likes: firststock.likes.length - secondstock.likes.length,
-        });
-      } else {
-        stockData.push({
-          stock: symbol,
-          price: latestPrice,
-          rel_likes: firststock.likes.length - secondstock.likes.length,
+        responseData.push({
+          stock: s,
+          price: data.latestPrice,
+          likes: likesCount
         });
       }
 
-      if (!symbol2) {
-        stockData.push({
-          rel_likes: secondstock.likes.length - firststock.likes.length,
-        });
+      // لو سهمين، نحسب rel_likes
+      if (responseData.length === 2) {
+        const rel1 = responseData[0].likes - responseData[1].likes;
+        const rel2 = responseData[1].likes - responseData[0].likes;
+
+        responseData[0].rel_likes = rel1;
+        responseData[1].rel_likes = rel2;
+
+        delete responseData[0].likes;
+        delete responseData[1].likes;
+
+        res.json({ stockData: responseData });
       } else {
-        stockData.push({
-          stock: symbol2,
-          price: latestPrice2,
-          rel_likes: secondstock.likes.length - firststock.likes.length,
-        });
+        res.json({ stockData: responseData[0] });
       }
-
-      res.json({
-        stockData,
-      });
-      return;
-    }
-    const { symbol, latestPrice } = await getStock(stock);
-    if (!symbol) {
-      res.json({ stockData: { likes: like ? 1 : 0 } });
-      return;
-    }
-
-    const oneStockData = await saveStock(symbol, like, req.ip);
-    console.log("One Stock Data", oneStockData);
-
-    res.json({
-      stockData: {
-        stock: symbol,
-        price: latestPrice,
-        likes: oneStockData.likes.length,
-      },
     });
-  });
 };
